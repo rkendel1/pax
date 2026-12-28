@@ -1,3 +1,4 @@
+#![allow(clippy::result_large_err)]
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::env;
@@ -141,8 +142,8 @@ enum Operation {
     Add,
     Remove,
     Deploy,
-    Run(String),
     X,
+    #[allow(dead_code)] // `pax exec` dispatches without resolving an operation
     Exec,
     Custom(String),
 }
@@ -158,7 +159,6 @@ impl Operation {
             Self::Add => "add".to_string(),
             Self::Remove => "remove".to_string(),
             Self::Deploy => "deploy".to_string(),
-            Self::Run(_) => "run".to_string(),
             Self::X => "x".to_string(),
             Self::Exec => "exec".to_string(),
             Self::Custom(name) => format!("custom:{name}"),
@@ -173,6 +173,7 @@ pub(crate) enum UnsupportedReason {
     NoNativeMapping,
     MissingProjectScript,
     MissingProjectConfiguration,
+    #[allow(dead_code)] // reserved reason code, not yet emitted
     UnsupportedEcosystem,
     UnsupportedTool,
     NoAuthoritativeTool,
@@ -691,8 +692,16 @@ where
 {
     let cli = parse_args(args)?;
     validate_flags(&cli)?;
-    if cli.json && !cli.dry_run && command_executes(cli.command) {
-        return execute_with_result(&cli);
+    if cli.json && !cli.dry_run && matches!(cli.command, CommandName::Test) {
+        // The execution-result path does not enforce a deadline; refuse rather
+        // than silently run without the requested one.
+        if cli.timeout.is_some() {
+            return Err(CliError {
+                message: "--timeout is not supported with `pax --json test`".to_string(),
+                exit_code: 2,
+            });
+        }
+        return execute_with_result(&cli, Operation::Test);
     }
     let working_directory = resolve_working_directory(&cli)?;
 
@@ -734,7 +743,7 @@ where
         CommandName::Test => Some(Operation::Test),
         CommandName::Lint => Some(Operation::Lint),
         CommandName::Typecheck => Some(Operation::Typecheck),
-        CommandName::Run => Some(Operation::Run(cli.run_args[0].clone())),
+        CommandName::Run => Some(Operation::Custom(cli.run_args[0].clone())),
         CommandName::Install => Some(Operation::Install),
         CommandName::Add => Some(Operation::Add),
         CommandName::Remove => Some(Operation::Remove),
@@ -767,12 +776,7 @@ where
         let command = match build_x_command(&detection, &cli.run_args, cli.tool.as_deref()) {
             Ok(command) => command,
             Err(error) if cli.dry_run => {
-                return dispatch_unsupported_plan(
-                    &detection,
-                    &Operation::X,
-                    error,
-                    cli.json,
-                );
+                return dispatch_unsupported_plan(&detection, &Operation::X, error, cli.json);
             }
             Err(error) => return Err(error.into_cli_error()),
         };
@@ -3104,8 +3108,7 @@ where
         } else if options && arg == "--timeout" {
             index += 1;
             let value = args.get(index).ok_or_else(|| CliError {
-                message: "pax --timeout requires a duration (for example 30s or 500ms)"
-                    .to_string(),
+                message: "pax --timeout requires a duration (for example 30s or 500ms)".to_string(),
                 exit_code: 2,
             })?;
             timeout = Some(parse_timeout(value)?);
@@ -3369,17 +3372,12 @@ fn build_x_command(
             override_tool,
             UnsupportedReason::MissingTarget,
             "pax x requires a package",
-            Some(format!("Usage: pax x <package> [args...]")),
+            Some("Usage: pax x <package> [args...]".to_string()),
         )
     })?;
     let mut args = run_args.to_vec();
     if package == "install" {
-        return build_install_command(
-            detection,
-            &args[1..],
-            override_tool,
-            &Operation::Install,
-        );
+        return build_install_command(detection, &args[1..], override_tool, &Operation::Install);
     }
     let (program, ecosystem) = if let Some(tool) = override_tool {
         match tool {
@@ -3452,9 +3450,7 @@ fn build_x_command(
                     component.tool.as_deref(),
                     UnsupportedReason::NoNativeMapping,
                     "the selected Python tool has no ephemeral package runner",
-                    Some(
-                        "Use `--tool uv` or `--tool pip` to select a package runner.".to_string(),
-                    ),
+                    Some("Use `--tool uv` or `--tool pip` to select a package runner.".to_string()),
                 ));
             }
             Some("pipenv") => {
@@ -3516,8 +3512,7 @@ fn build_install_command(
                 .and_then(|component| component.tool.clone())
         })
         .or_else(|| {
-            root_component(detection, Ecosystem::Rust)
-                .and_then(|component| component.tool.clone())
+            root_component(detection, Ecosystem::Rust).and_then(|component| component.tool.clone())
         })
         .or_else(|| {
             root_component(detection, Ecosystem::Container)
@@ -3620,7 +3615,6 @@ fn build_install_command(
         args.extend(install_args.iter().cloned());
     }
 
-    let _ = component;
     Ok(RunCommand {
         program: program.to_string(),
         args,
@@ -3672,7 +3666,11 @@ fn build_package_mutation_command(
         })?;
     let mut command_args = args.to_vec();
     let (program, native_operation, ecosystem) = match tool.as_str() {
-        "npm" => ("npm", if add { "install" } else { "uninstall" }, "javascript"),
+        "npm" => (
+            "npm",
+            if add { "install" } else { "uninstall" },
+            "javascript",
+        ),
         "pnpm" => ("pnpm", if add { "add" } else { "remove" }, "javascript"),
         "yarn" => ("yarn", if add { "add" } else { "remove" }, "javascript"),
         "bun" => ("bun", if add { "add" } else { "remove" }, "javascript"),
@@ -3746,7 +3744,7 @@ fn resolve_operation(
         Operation::Build | Operation::Test | Operation::Lint | Operation::Typecheck => {
             resolve_standard_project_command(detection, operation, args, override_tool)?
         }
-        Operation::Run(name) | Operation::Custom(name) => {
+        Operation::Custom(name) => {
             let run_args = std::iter::once(name.clone())
                 .chain(args.iter().cloned())
                 .collect::<Vec<_>>();
@@ -3814,10 +3812,7 @@ fn resolve_operation(
     })
 }
 
-fn root_component(
-    detection: &RepositoryDetection,
-    ecosystem: Ecosystem,
-) -> Option<&Component> {
+fn root_component(detection: &RepositoryDetection, ecosystem: Ecosystem) -> Option<&Component> {
     detection
         .components
         .iter()
@@ -3861,7 +3856,10 @@ fn resolve_docker_operation(
             Some("docker"),
             UnsupportedReason::NoRootProject,
             "no Docker or Compose project was detected at the project root",
-            Some("Run PAX from the directory that contains the Compose file or Dockerfile.".to_string()),
+            Some(
+                "Run PAX from the directory that contains the Compose file or Dockerfile."
+                    .to_string(),
+            ),
         )
     })?;
     let compose = has_compose_file(component);
@@ -3929,9 +3927,7 @@ fn resolve_docker_operation(
                 "Docker Compose has no '{}' operation",
                 operation.name()
             ),
-            Some(format!(
-                "Use an explicit Compose service with `pax run <service>` or `pax exec docker compose ...`."
-            )),
+            Some("Use an explicit Compose service with `pax run <service>` or `pax exec docker compose ...`.".to_string()),
         )),
         _ => unreachable!("only standard project operations reach the Docker matrix"),
     }
@@ -3961,7 +3957,8 @@ fn resolve_docker_run(
             UnsupportedReason::NoNativeMapping,
             "Dockerfile-only projects have no service or Compose operation to run",
             Some(
-                "Use `pax exec docker build ...` or `pax exec docker run ...` explicitly.".to_string(),
+                "Use `pax exec docker build ...` or `pax exec docker run ...` explicitly."
+                    .to_string(),
             ),
         ));
     }
@@ -4142,7 +4139,7 @@ fn resolve_python_operation(
 
 fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
     let mut evidence = PythonProjectEvidence::default();
-    let mut package_declared = |package: &str| -> bool {
+    let package_declared = |package: &str| -> bool {
         let name = normalize_python_name(package);
         let mut declared = false;
         if let Ok(contents) = fs::read_to_string(path.join("pyproject.toml"))
@@ -4168,13 +4165,11 @@ fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
             if let Ok(contents) = fs::read_to_string(path.join(manifest)) {
                 declared = contents.lines().any(|line| {
                     requirement_name(line)
-                        .is_some_and(|candidate| normalize_python_name(candidate) == name)
+                        .is_some_and(|candidate| normalize_python_name(&candidate) == name)
                 });
             }
         }
-        if !declared
-            && let Ok(entries) = fs::read_dir(path)
-        {
+        if !declared && let Ok(entries) = fs::read_dir(path) {
             for entry in entries.flatten() {
                 let file_name = entry.file_name().to_string_lossy().to_string();
                 if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -4182,13 +4177,15 @@ fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
                 }
                 if (file_name.starts_with("requirements") && file_name.ends_with(".txt"))
                     || (file_name.ends_with(".txt")
-                        && entry.path().parent().is_some_and(|parent| parent.ends_with("requirements")))
+                        && entry
+                            .path()
+                            .parent()
+                            .is_some_and(|parent| parent.ends_with("requirements")))
                 {
                     if let Ok(contents) = fs::read_to_string(entry.path()) {
                         declared = contents.lines().any(|line| {
-                            requirement_name(line).is_some_and(|candidate| {
-                                normalize_python_name(candidate) == name
-                            })
+                            requirement_name(line)
+                                .is_some_and(|candidate| normalize_python_name(&candidate) == name)
                         });
                     }
                     if declared {
@@ -4204,10 +4201,18 @@ fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
         && let Ok(value) = toml::from_str::<toml::Value>(&contents)
     {
         if value.get("build-system").is_some() {
-            evidence.build.push("pyproject.toml#[build-system]".to_string());
+            evidence
+                .build
+                .push("pyproject.toml#[build-system]".to_string());
         }
-        if value.get("tool").and_then(|tool| tool.get("poetry")).is_some() {
-            evidence.build.push("pyproject.toml#[tool.poetry]".to_string());
+        if value
+            .get("tool")
+            .and_then(|tool| tool.get("poetry"))
+            .is_some()
+        {
+            evidence
+                .build
+                .push("pyproject.toml#[tool.poetry]".to_string());
         }
         if value.get("tool").and_then(|tool| tool.get("pdm")).is_some() {
             evidence.build.push("pyproject.toml#[tool.pdm]".to_string());
@@ -4222,10 +4227,18 @@ fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
                 .test
                 .push("pyproject.toml#[tool.pytest.ini_options]".to_string());
         }
-        if value.get("tool").and_then(|tool| tool.get("ruff")).is_some() {
+        if value
+            .get("tool")
+            .and_then(|tool| tool.get("ruff"))
+            .is_some()
+        {
             evidence.lint.push("pyproject.toml#[tool.ruff]".to_string());
         }
-        if value.get("tool").and_then(|tool| tool.get("mypy")).is_some() {
+        if value
+            .get("tool")
+            .and_then(|tool| tool.get("mypy"))
+            .is_some()
+        {
             evidence
                 .typecheck
                 .push("pyproject.toml#[tool.mypy]".to_string());
@@ -4245,9 +4258,7 @@ fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
     if path.join("pytest.ini").is_file() {
         evidence.test.push("pytest.ini".to_string());
     }
-    if path.join("tox.ini").is_file()
-        && file_contains_section(&path.join("tox.ini"), "[pytest]")
-    {
+    if path.join("tox.ini").is_file() && file_contains_section(&path.join("tox.ini"), "[pytest]") {
         evidence.test.push("tox.ini#[pytest]".to_string());
     }
     if path.join("setup.cfg").is_file()
@@ -4267,12 +4278,9 @@ fn python_project_evidence(path: &Path) -> PythonProjectEvidence {
     if path.join(".mypy.ini").is_file() {
         evidence.typecheck.push(".mypy.ini".to_string());
     }
-    if path.join("setup.cfg").is_file()
-        && file_contains_section(&path.join("setup.cfg"), "[mypy]")
+    if path.join("setup.cfg").is_file() && file_contains_section(&path.join("setup.cfg"), "[mypy]")
     {
-        evidence
-            .typecheck
-            .push("setup.cfg#[mypy]".to_string());
+        evidence.typecheck.push("setup.cfg#[mypy]".to_string());
     }
     evidence
 }
@@ -4326,10 +4334,7 @@ fn resolve_standard_project_command(
             .clone()
             .unwrap_or_else(|| "cargo".to_string())
     } else if let Some(component) = root_component(detection, Ecosystem::Python) {
-        component
-            .tool
-            .clone()
-            .unwrap_or_else(|| "pip".to_string())
+        component.tool.clone().unwrap_or_else(|| "pip".to_string())
     } else if let Some(component) = root_component(detection, Ecosystem::Container) {
         component
             .tool
@@ -4421,7 +4426,9 @@ fn resolve_root_install_command(
                 None,
                 UnsupportedReason::NoAuthoritativeTool,
                 "package.json is present but no authoritative JavaScript package manager was detected",
-                Some("Use `--tool npm`, `--tool pnpm`, `--tool yarn`, or `--tool bun`.".to_string()),
+                Some(
+                    "Use `--tool npm`, `--tool pnpm`, `--tool yarn`, or `--tool bun`.".to_string(),
+                ),
             ));
         };
         return Ok(RunCommand {
@@ -4704,9 +4711,8 @@ fn run_process_inherited(
         .spawn()?;
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
     loop {
-        match child.try_wait()? {
-            Some(status) => return Ok(ProcessOutcome::Exited(status.code())),
-            None => {}
+        if let Some(status) = child.try_wait()? {
+            return Ok(ProcessOutcome::Exited(status.code()));
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let _ = child.kill();
@@ -4717,6 +4723,7 @@ fn run_process_inherited(
     }
 }
 
+#[allow(dead_code)] // not yet wired to a caller
 fn run_process_captured(
     command: &RunCommand,
     args: &[String],
@@ -4925,7 +4932,9 @@ fn build_run_command(
                 Some(tool),
                 UnsupportedReason::PipenvUnsupported,
                 "pipenv is not supported: PAX can discover Pipfile declarations but cannot run pipenv commands",
-                Some("Use `--tool uv`, `--tool poetry`, `--tool pdm`, or `--tool pip`.".to_string()),
+                Some(
+                    "Use `--tool uv`, `--tool poetry`, `--tool pdm`, or `--tool pip`.".to_string(),
+                ),
             )),
             "uv" | "poetry" | "pdm" => {
                 let mut args = vec!["run".to_string(), target.clone()];
@@ -5007,7 +5016,9 @@ fn build_run_command(
                 Some("pipenv"),
                 UnsupportedReason::PipenvUnsupported,
                 "pipenv is not supported: PAX can discover Pipfile declarations but cannot run pipenv commands",
-                Some("Use `--tool uv`, `--tool poetry`, `--tool pdm`, or `--tool pip`.".to_string()),
+                Some(
+                    "Use `--tool uv`, `--tool poetry`, `--tool pdm`, or `--tool pip`.".to_string(),
+                ),
             )),
             _ => Err(unsupported(
                 operation,
@@ -5019,21 +5030,21 @@ fn build_run_command(
             )),
         };
     }
-    if let Some(component) = root_component(detection, Ecosystem::Rust) {
-        if component.tool.as_deref() == Some("cargo") {
-            let mut args = vec![
-                "run".to_string(),
-                "--bin".to_string(),
-                target.clone(),
-                "--".to_string(),
-            ];
-            args.extend(extra_args.iter().cloned());
-            return Ok(RunCommand {
-                program: "cargo".to_string(),
-                args,
-                working_directory: detection.root.clone(),
-            });
-        }
+    if let Some(component) = root_component(detection, Ecosystem::Rust)
+        && component.tool.as_deref() == Some("cargo")
+    {
+        let mut args = vec![
+            "run".to_string(),
+            "--bin".to_string(),
+            target.clone(),
+            "--".to_string(),
+        ];
+        args.extend(extra_args.iter().cloned());
+        return Ok(RunCommand {
+            program: "cargo".to_string(),
+            args,
+            working_directory: detection.root.clone(),
+        });
     }
     if root_component(detection, Ecosystem::Container).is_some() {
         return resolve_docker_run(detection, target, extra_args, operation);

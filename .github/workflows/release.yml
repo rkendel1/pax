@@ -106,3 +106,33 @@ jobs:
           generate_release_notes: true
           tag_name: ${{ inputs.version || github.ref_name }}
           target_commitish: ${{ github.sha }}
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      VERSION: ${{ inputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+        with:
+          repository: rkendel1/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Publish formula
+        if: env.TAP_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$VERSION" --pattern SHA256SUMS
+          mkdir -p tap/Formula
+          packaging/homebrew/render-formula.sh "${VERSION#v}" SHA256SUMS > tap/Formula/pax-cli.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/pax-cli.rb
+          git diff --cached --quiet || { git commit -m "pax-cli ${VERSION#v}"; git push; }

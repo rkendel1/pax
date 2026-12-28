@@ -1423,3 +1423,13 @@ fn a_script_pax_cannot_read_a_runner_from_is_still_uninterpreted() {
         );
     }
 }
+
+#[test]
+fn json_test_rejects_a_timeout_it_cannot_enforce() {
+    let output = Command::new(env!("CARGO_BIN_EXE_pax"))
+        .args(["--json", "--timeout", "5s", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--timeout is not supported"));
+}
