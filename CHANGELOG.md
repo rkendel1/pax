@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
+- `--timeout <dur>` (for example `30s`, `500ms`, `2m`) terminates a delegated command; a timed-out
+  command exits 124
+- `--timeout`, `--dry-run` and `--tool` are now rejected with exit 2 on commands they do not apply
+  to, instead of being ignored
+- `pax run <service>` in a Compose project refuses a service that is not declared
 - fix the build on `main`, which did not compile
 - `pax --json test --timeout` is rejected instead of silently ignoring the timeout
 - Homebrew formula (`pax-cli`) and CI on pushes and pull requests
