@@ -213,7 +213,7 @@ fn execute_test(
     command: &RunCommand,
     script: Option<&str>,
 ) -> ExecutionResult {
-    let tool = Some(execution_plan(command).tool);
+    let tool = execution_plan(command).tool;
     if let Some(script) = script
         && let Some(result) = execute_js_test(operation, command, script, tool.clone())
     {
@@ -323,7 +323,7 @@ pub(crate) fn classify_script(script: &str) -> Option<JsRunner> {
     let runner_of = |segment: &str| -> Option<JsRunner> {
         let mut tokens = segment.split_whitespace().peekable();
         let mut found = None;
-        while let Some(token) = tokens.next() {
+        for token in tokens.by_ref() {
             if token.contains('=') && !token.starts_with('-') {
                 continue; // an environment assignment
             }
@@ -625,23 +625,20 @@ pub(crate) fn execute_with_result(
         eprintln!("{message}");
         return early(Status::Ambiguous, "ambiguous-selection", None, 2);
     }
-    let resolved = match resolve_operation(
-        &detection,
-        operation.clone(),
-        &cli.run_args,
-        cli.tool.as_deref(),
-    ) {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            let code = error.exit_code.max(1);
-            return early(
-                Status::Unsupported,
-                "operation-unsupported",
-                Some(&error),
-                code,
-            );
-        }
-    };
+    let resolved =
+        match resolve_operation(&detection, &operation, &cli.run_args, cli.tool.as_deref()) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                let error = error.into_cli_error();
+                let code = error.exit_code.max(1);
+                return early(
+                    Status::Unsupported,
+                    "operation-unsupported",
+                    Some(&error),
+                    code,
+                );
+            }
+        };
     // The text of the package.json `test` script, when the resolved command runs it
     // through a package manager: the only thing PAX can read a JavaScript runner from.
     let script = (matches!(resolved.operation, Operation::Test)

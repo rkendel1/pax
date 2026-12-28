@@ -318,6 +318,16 @@ mixed into JSON output.
 
 ## Installation
 
+With Homebrew (macOS and Linux):
+
+```bash
+brew install rkendel1/tap/pax-cli
+```
+
+The formula is `pax-cli` because Homebrew already has an unrelated `pax` (the
+POSIX archiver). The installed command is `pax`, which takes precedence over
+`/bin/pax` on `PATH`; use `/bin/pax` to reach the system archiver.
+
 Release tags publish native archives containing the `pax` executable. Download
 the archive for your platform from the
 [GitHub Releases](https://github.com/rkendel1/pax/releases) page, extract it,

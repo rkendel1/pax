@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix the build on `main`, which did not compile
+- `pax --json test --timeout` is rejected instead of silently ignoring the timeout
+- Homebrew formula (`pax-cli`) and CI on pushes and pull requests
 - `pax --json test` now reads the result of JavaScript test runners: Vitest and Jest (JSON reporter
   document) and `node --test` (TAP summary), when the `test` script's last command is one of them.
   New `runner` field and reasons `test-suite-failed` and `no-runner-evidence`; other scripts remain
