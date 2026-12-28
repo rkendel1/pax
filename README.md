@@ -157,6 +157,9 @@ pnpm, Yarn, Bun, uv, pip, Poetry, PDM, Cargo, or Docker. Use `--tool` for an
 explicit override and `--dry-run` (optionally with `--json`) to inspect the
 execution plan without running it.
 
+`--timeout <dur>` (`30s`, `500ms`, `2m`) terminates a delegated command that runs
+too long and exits `124`. It is not supported with `pax --json test`.
+
 `pax deploy` detects Fly.io (`fly.toml`), Vercel (`vercel.json` or
 `.vercel/project.json`), or Netlify (`netlify.toml`) evidence and delegates to
 the provider CLI. Use `--tool fly`, `--tool vercel`, or `--tool netlify` to
